@@ -1,0 +1,46 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        // -------------------------------------------------------------------
+        // Debug build  (Ctrl+Shift+B / F5 preBuildTask)
+        {
+            "label": "CMake: Debug build",
+            "type": "shell",
+            "command": "cmake --build ${workspaceFolder}/build/cmake-debug",
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            },
+            "problemMatcher": ["$gcc"],
+            "detail": "Incremental Debug build via CMake"
+        },
+        // -------------------------------------------------------------------
+        // Release build
+        {
+            "label": "CMake: Release build",
+            "type": "shell",
+            "command": "cmake --build ${workspaceFolder}/build/cmake-release",
+            "group": "build",
+            "problemMatcher": ["$gcc"],
+            "detail": "Incremental Release build via CMake"
+        },
+        // -------------------------------------------------------------------
+        // One-time configure tasks (run these manually the first time)
+        {
+            "label": "CMake: Configure Debug",
+            "type": "shell",
+            "command": "cmake -S ${workspaceFolder} -B ${workspaceFolder}/build/cmake-debug -DCMAKE_BUILD_TYPE=Debug",
+            "group": "build",
+            "problemMatcher": [],
+            "detail": "Configure CMake Debug build (run once)"
+        },
+        {
+            "label": "CMake: Configure Release",
+            "type": "shell",
+            "command": "cmake -S ${workspaceFolder} -B ${workspaceFolder}/build/cmake-release -DCMAKE_BUILD_TYPE=Release",
+            "group": "build",
+            "problemMatcher": [],
+            "detail": "Configure CMake Release build (run once)"
+        }
+    ]
+}
