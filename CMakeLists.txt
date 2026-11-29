@@ -56,6 +56,7 @@ set(GAME_SOURCES
 
 set(UTILS_SOURCES
     utils/tarjan.cpp
+    utils/zielonka.cpp
 )
 
 # main.cpp includes preprocessing.cpp and noc_sonar_bool.cpp (unity build)
@@ -98,9 +99,16 @@ add_executable(noc  ${NOC_SOURCES})
 target_link_libraries(noc  PRIVATE sonar)
 
 # ---------------------------------------------------------------------------
+# Executable: zra (Zielonka reference solver, main() in utils/zielonka.cpp)
+# ---------------------------------------------------------------------------
+add_executable(zra utils/zielonka.cpp)
+target_compile_definitions(zra PRIVATE ZIELONKA_MAIN)
+target_link_libraries(zra PRIVATE sonar)
+
+# ---------------------------------------------------------------------------
 # Output directory: keep binaries in build/
 # ---------------------------------------------------------------------------
-set_target_properties(noc PROPERTIES
+set_target_properties(noc zra PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/build
 )
 
