@@ -58,8 +58,9 @@ set(UTILS_SOURCES
     utils/tarjan.cpp
 )
 
+# main.cpp includes preprocessing.cpp and noc_sonar_bool.cpp (unity build)
 set(NOC_SOURCES
-    parity/noc.cpp
+    parity/main.cpp
 )
 
 # ---------------------------------------------------------------------------
