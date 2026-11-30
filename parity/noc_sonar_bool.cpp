@@ -131,9 +131,6 @@ public:
     // taken from pathV[k] to pathV[k+1]; nextE[k] is the next edge of
     // pathV[k] to try.
     int filter(State& state) {
-        // init decided by the preprocessing: a sink for playerSAT (no
-        // edges, no cycle), or forbidden by the clauses
-        if (feasible && (*feasible)[g.init] != -1) return CF_STAY;
         pathV.clear();
         pathE.clear();
         nextE.clear();
@@ -276,9 +273,6 @@ public:
     // NOCPropEager's explicit-stack DFS, skipping BLACK vertices. A vertex
     // is GRAY while on the path and BLACK once all its edges are explored.
     int filter(State& state) {
-        // init decided by the preprocessing: a sink for playerSAT (no
-        // edges, no cycle), or forbidden by the clauses
-        if (feasible && (*feasible)[g.init] != -1) return CF_STAY;
         for (int32_t u = 0; u < g.nvertices; u++) colour[u] = WHITE;
         pathV.clear();
         pathE.clear();

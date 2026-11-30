@@ -59,7 +59,9 @@ set(UTILS_SOURCES
     utils/zielonka.cpp
 )
 
-# main.cpp includes preprocessing.cpp and noc_sonar_bool.cpp (unity build)
+# main.cpp includes preprocessing.cpp, noc_sonar_bool.cpp and, with CaDiCaL,
+# noc_cadical_bool.cpp (unity build);
+# the Chuffed engine adds parity/chuffed_solver.cpp (bundled) below
 set(NOC_SOURCES
     parity/main.cpp
 )
@@ -97,6 +99,71 @@ target_link_libraries(sonar PUBLIC Threads::Threads)
 add_executable(noc  ${NOC_SOURCES})
 
 target_link_libraries(noc  PRIVATE sonar)
+
+# ---------------------------------------------------------------------------
+# Chuffed engine (--engine chuffed), optional. parity/chuffed_solver.cpp is
+# its own translation unit: Chuffed and Sonar share global names.
+# ---------------------------------------------------------------------------
+option(ENABLE_CHUFFED "Build the Chuffed engine (--engine chuffed)" ON)
+
+if(ENABLE_CHUFFED)
+    list(APPEND CMAKE_PREFIX_PATH "$ENV{HOME}/.local")
+    find_path(CHUFFED_INCLUDE_DIR chuffed/core/engine.h)
+    find_library(CHUFFED_LIB chuffed)
+    find_library(CHUFFED_FZN_LIB chuffed_fzn)
+
+    if(CHUFFED_INCLUDE_DIR AND CHUFFED_LIB AND CHUFFED_FZN_LIB)
+        message(STATUS "Chuffed       : ${CHUFFED_LIB}")
+
+        add_library(chuffed_solver OBJECT parity/chuffed_solver.cpp)
+        target_link_libraries(chuffed_solver PRIVATE sonar)   # Includes, flags
+        target_include_directories(chuffed_solver SYSTEM PRIVATE
+            ${CHUFFED_INCLUDE_DIR})
+
+        # Chuffed with every symbol renamed but ChuffedSolver::solve (see
+        # cmake/bundle-chuffed.sh): Sonar defines the same global names
+        set(CHUFFED_BUNDLE ${CMAKE_CURRENT_BINARY_DIR}/chuffed_bundle.o)
+        add_custom_command(
+            OUTPUT  ${CHUFFED_BUNDLE}
+            COMMAND sh ${CMAKE_SOURCE_DIR}/cmake/bundle-chuffed.sh
+                    ${CMAKE_LINKER} ${CMAKE_NM} ${CMAKE_OBJCOPY}
+                    ${CHUFFED_BUNDLE} $<TARGET_OBJECTS:chuffed_solver>
+                    -- ${CHUFFED_LIB} ${CHUFFED_FZN_LIB}
+            DEPENDS chuffed_solver $<TARGET_OBJECTS:chuffed_solver>
+                    ${CMAKE_SOURCE_DIR}/cmake/bundle-chuffed.sh
+                    ${CHUFFED_LIB} ${CHUFFED_FZN_LIB}
+            COMMAND_EXPAND_LISTS
+            COMMENT "Bundling Chuffed into chuffed_bundle.o"
+        )
+        set_source_files_properties(${CHUFFED_BUNDLE} PROPERTIES
+            EXTERNAL_OBJECT TRUE GENERATED TRUE)
+        target_sources(noc PRIVATE ${CHUFFED_BUNDLE})
+        target_compile_definitions(noc PRIVATE HAS_CHUFFED)
+    else()
+        message(WARNING "Chuffed not found: building without --engine chuffed")
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
+# CaDiCaL engine (--engine cadical), optional. CaDiCaL lives in its own
+# namespace, so parity/noc_cadical_bool.cpp joins main.cpp's unity build.
+# ---------------------------------------------------------------------------
+option(ENABLE_CADICAL "Build the CaDiCaL engine (--engine cadical)" ON)
+
+if(ENABLE_CADICAL)
+    list(APPEND CMAKE_PREFIX_PATH "$ENV{HOME}/.local")
+    find_path(CADICAL_INCLUDE_DIR cadical.hpp)
+    find_library(CADICAL_LIB cadical)
+
+    if(CADICAL_INCLUDE_DIR AND CADICAL_LIB)
+        message(STATUS "CaDiCaL       : ${CADICAL_LIB}")
+        target_include_directories(noc SYSTEM PRIVATE ${CADICAL_INCLUDE_DIR})
+        target_link_libraries(noc PRIVATE ${CADICAL_LIB})
+        target_compile_definitions(noc PRIVATE HAS_CADICAL)
+    else()
+        message(WARNING "CaDiCaL not found: building without --engine cadical")
+    endif()
+endif()
 
 # ---------------------------------------------------------------------------
 # Executable: zra (Zielonka reference solver, main() in utils/zielonka.cpp)
