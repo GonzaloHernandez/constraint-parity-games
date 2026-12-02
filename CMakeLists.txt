@@ -34,14 +34,49 @@ set(OPT_FLAGS_DEBUG    -g -O0 -DDEBUG)
 set(OPT_FLAGS_RELDBG   -O2 -g)
 
 # ---------------------------------------------------------------------------
-# Threads (required for std::thread in noc.cpp)
+# Layout: one executable per engine, noc-<engine>, built from
+# parity/main_<engine>.cpp (the engine's Backend, unity build with its
+# models in parity/models/) + the shared driver (parity/driver.cpp: options,
+# game, preprocessing, searches, report). Engines never share an
+# executable, so their global names cannot clash.
 # ---------------------------------------------------------------------------
-find_package(Threads REQUIRED)
 
 # ---------------------------------------------------------------------------
-# Source files
+# cpg_core: game arena + utils (no engine), shared by all executables.
+# arena/game.h needs sonar/vec.h (header only).
 # ---------------------------------------------------------------------------
-set(ENGINE_SOURCES
+add_library(cpg_core STATIC
+    arena/game.cpp
+    utils/tarjan.cpp
+    utils/zielonka.cpp
+)
+
+target_include_directories(cpg_core PUBLIC
+    ${CMAKE_SOURCE_DIR}/sonar
+    ${CMAKE_SOURCE_DIR}/arena
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_options(cpg_core PUBLIC
+    ${WARN_FLAGS}
+    $<$<CONFIG:Release>:        ${OPT_FLAGS_RELEASE}>
+    $<$<CONFIG:Debug>:          ${OPT_FLAGS_DEBUG}>
+    $<$<CONFIG:RelWithDebInfo>: ${OPT_FLAGS_RELDBG}>
+)
+
+# ---------------------------------------------------------------------------
+# noc_driver: the engine-independent part of every noc-<engine>
+# ---------------------------------------------------------------------------
+add_library(noc_driver STATIC parity/driver.cpp)
+target_link_libraries(noc_driver PUBLIC cpg_core)
+
+# Executables built, for the summary
+set(NOC_TARGETS)
+
+# ---------------------------------------------------------------------------
+# Sonar engine: noc-sonar
+# ---------------------------------------------------------------------------
+add_library(sonar_engine STATIC
     sonar/brancher.cpp
     sonar/engine.cpp
     sonar/problem.cpp
@@ -49,62 +84,16 @@ set(ENGINE_SOURCES
     sonar/sat-types.cpp
     sonar/vars.cpp
 )
+target_link_libraries(sonar_engine PUBLIC cpg_core)    # Includes, flags
 
-set(GAME_SOURCES
-    arena/game.cpp
-)
-
-set(UTILS_SOURCES
-    utils/tarjan.cpp
-    utils/zielonka.cpp
-)
-
-# main.cpp includes preprocessing.cpp, noc_sonar_bool.cpp and, with CaDiCaL,
-# noc_cadical_bool.cpp (unity build);
-# the Chuffed engine adds parity/chuffed_solver.cpp (bundled) below
-set(NOC_SOURCES
-    parity/main.cpp
-)
+add_executable(noc-sonar parity/main_sonar.cpp)
+target_link_libraries(noc-sonar PRIVATE noc_driver sonar_engine)
+list(APPEND NOC_TARGETS noc-sonar)
 
 # ---------------------------------------------------------------------------
-# library: sonar + game arena + utils, shared by all executables
+# Chuffed engine: noc-chuffed (optional)
 # ---------------------------------------------------------------------------
-add_library(sonar STATIC
-    ${ENGINE_SOURCES}
-    ${GAME_SOURCES}
-    ${UTILS_SOURCES}
-)
-
-target_include_directories(sonar PUBLIC
-    ${CMAKE_SOURCE_DIR}/sonar
-    ${CMAKE_SOURCE_DIR}/arena
-    ${CMAKE_SOURCE_DIR}
-)
-
-target_compile_options(sonar PUBLIC
-    ${WARN_FLAGS}
-    $<$<CONFIG:Release>:        ${OPT_FLAGS_RELEASE}>
-    $<$<CONFIG:Debug>:          ${OPT_FLAGS_DEBUG}>
-    $<$<CONFIG:RelWithDebInfo>: ${OPT_FLAGS_RELDBG}>
-)
-
-# PUBLIC: the flag changes class layouts in engine headers, so every
-# translation unit linking against sonar must see the same value.
-
-target_link_libraries(sonar PUBLIC Threads::Threads)
-
-# ---------------------------------------------------------------------------
-# Executables: noc (parity games)
-# ---------------------------------------------------------------------------
-add_executable(noc  ${NOC_SOURCES})
-
-target_link_libraries(noc  PRIVATE sonar)
-
-# ---------------------------------------------------------------------------
-# Chuffed engine (--engine chuffed), optional. parity/chuffed_solver.cpp is
-# its own translation unit: Chuffed and Sonar share global names.
-# ---------------------------------------------------------------------------
-option(ENABLE_CHUFFED "Build the Chuffed engine (--engine chuffed)" ON)
+option(ENABLE_CHUFFED "Build noc-chuffed" ON)
 
 if(ENABLE_CHUFFED)
     list(APPEND CMAKE_PREFIX_PATH "$ENV{HOME}/.local")
@@ -114,41 +103,22 @@ if(ENABLE_CHUFFED)
 
     if(CHUFFED_INCLUDE_DIR AND CHUFFED_LIB AND CHUFFED_FZN_LIB)
         message(STATUS "Chuffed       : ${CHUFFED_LIB}")
-
-        add_library(chuffed_solver OBJECT parity/chuffed_solver.cpp)
-        target_link_libraries(chuffed_solver PRIVATE sonar)   # Includes, flags
-        target_include_directories(chuffed_solver SYSTEM PRIVATE
+        add_executable(noc-chuffed parity/main_chuffed.cpp)
+        target_include_directories(noc-chuffed SYSTEM PRIVATE
             ${CHUFFED_INCLUDE_DIR})
-
-        # Chuffed with every symbol renamed but ChuffedSolver::solve (see
-        # cmake/bundle-chuffed.sh): Sonar defines the same global names
-        set(CHUFFED_BUNDLE ${CMAKE_CURRENT_BINARY_DIR}/chuffed_bundle.o)
-        add_custom_command(
-            OUTPUT  ${CHUFFED_BUNDLE}
-            COMMAND sh ${CMAKE_SOURCE_DIR}/cmake/bundle-chuffed.sh
-                    ${CMAKE_LINKER} ${CMAKE_NM} ${CMAKE_OBJCOPY}
-                    ${CHUFFED_BUNDLE} $<TARGET_OBJECTS:chuffed_solver>
-                    -- ${CHUFFED_LIB} ${CHUFFED_FZN_LIB}
-            DEPENDS chuffed_solver $<TARGET_OBJECTS:chuffed_solver>
-                    ${CMAKE_SOURCE_DIR}/cmake/bundle-chuffed.sh
-                    ${CHUFFED_LIB} ${CHUFFED_FZN_LIB}
-            COMMAND_EXPAND_LISTS
-            COMMENT "Bundling Chuffed into chuffed_bundle.o"
-        )
-        set_source_files_properties(${CHUFFED_BUNDLE} PROPERTIES
-            EXTERNAL_OBJECT TRUE GENERATED TRUE)
-        target_sources(noc PRIVATE ${CHUFFED_BUNDLE})
-        target_compile_definitions(noc PRIVATE HAS_CHUFFED)
+        # libchuffed and libchuffed_fzn depend on each other
+        target_link_libraries(noc-chuffed PRIVATE noc_driver
+            "$<LINK_GROUP:RESCAN,${CHUFFED_LIB},${CHUFFED_FZN_LIB}>")
+        list(APPEND NOC_TARGETS noc-chuffed)
     else()
-        message(WARNING "Chuffed not found: building without --engine chuffed")
+        message(WARNING "Chuffed not found: building without noc-chuffed")
     endif()
 endif()
 
 # ---------------------------------------------------------------------------
-# CaDiCaL engine (--engine cadical), optional. CaDiCaL lives in its own
-# namespace, so parity/noc_cadical_bool.cpp joins main.cpp's unity build.
+# CaDiCaL engine: noc-cadical (optional)
 # ---------------------------------------------------------------------------
-option(ENABLE_CADICAL "Build the CaDiCaL engine (--engine cadical)" ON)
+option(ENABLE_CADICAL "Build noc-cadical" ON)
 
 if(ENABLE_CADICAL)
     list(APPEND CMAKE_PREFIX_PATH "$ENV{HOME}/.local")
@@ -157,11 +127,13 @@ if(ENABLE_CADICAL)
 
     if(CADICAL_INCLUDE_DIR AND CADICAL_LIB)
         message(STATUS "CaDiCaL       : ${CADICAL_LIB}")
-        target_include_directories(noc SYSTEM PRIVATE ${CADICAL_INCLUDE_DIR})
-        target_link_libraries(noc PRIVATE ${CADICAL_LIB})
-        target_compile_definitions(noc PRIVATE HAS_CADICAL)
+        add_executable(noc-cadical parity/main_cadical.cpp)
+        target_include_directories(noc-cadical SYSTEM PRIVATE
+            ${CADICAL_INCLUDE_DIR})
+        target_link_libraries(noc-cadical PRIVATE noc_driver ${CADICAL_LIB})
+        list(APPEND NOC_TARGETS noc-cadical)
     else()
-        message(WARNING "CaDiCaL not found: building without --engine cadical")
+        message(WARNING "CaDiCaL not found: building without noc-cadical")
     endif()
 endif()
 
@@ -170,17 +142,18 @@ endif()
 # ---------------------------------------------------------------------------
 add_executable(zra utils/zielonka.cpp)
 target_compile_definitions(zra PRIVATE ZIELONKA_MAIN)
-target_link_libraries(zra PRIVATE sonar)
+target_link_libraries(zra PRIVATE cpg_core)
 
 # ---------------------------------------------------------------------------
 # Output directory: keep binaries in build/
 # ---------------------------------------------------------------------------
-set_target_properties(noc zra PROPERTIES
+set_target_properties(${NOC_TARGETS} zra PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/build
 )
 
 # ---------------------------------------------------------------------------
 # Print a summary
 # ---------------------------------------------------------------------------
-message(STATUS "Binary output : ${CMAKE_SOURCE_DIR}/build/noc")
+list(JOIN NOC_TARGETS " " NOC_TARGET_LIST)
+message(STATUS "Binary output : ${CMAKE_SOURCE_DIR}/build/{${NOC_TARGET_LIST} zra}")
 message(STATUS "Compiler      : ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")

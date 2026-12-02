@@ -1,37 +1,34 @@
-#include <atomic>
+#include <cerrno>
 #include <charconv>
-#include <chrono>
+#include <csignal>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <string>
-#include <thread>
 #include <utility>
-#include <cerrno>
-#include <csignal>
-#include <cstdio>
+#include <vector>
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 //-----------------------------------------------------------------------------
-#include "preprocessing.cpp"
-#include "noc_sonar_bool.cpp"
-#ifdef HAS_CADICAL
-#include "noc_cadical_bool.cpp"
-#endif
-#ifdef HAS_CHUFFED
-#include "chuffed_solver.h"
-#endif
+#include "parity/driver.h"
+#include "parity/preprocessing.cpp"
+
+namespace noc {
+
+// Internal names: an engine linked into the same executable (Chuffed) may
+// define the same global ones
+namespace {
 
 //=============================================================================
 // Command-line options
 //=============================================================================
 
 enum class PlayerMode { EVEN, ODD, BOTH };
-enum class EngineType { SONAR, CHUFFED, CADICAL };
 
 struct Options {
     game_type       gtype       = GM;
@@ -39,14 +36,19 @@ struct Options {
     int32_t         init        = 0;
     PlayerMode      player      = PlayerMode::BOTH;
     bool            preprocess  = true;
-    EngineType      engine      = EngineType::SONAR;
-    SonarBool::NOCProp   nocProp  = SonarBool::NOCProp::SCC;
-    SonarBool::NOCBranch brancher = SonarBool::NOCBranch::REACH;
+    std::string     model;                  // Empty: the backend's default
 };
 
 enum class ParseStatus { OK, HELP, ERROR };
 
-void printUsage(const char* prog, std::ostream& out) {
+void printUsage(const char* prog, const Backend& backend, std::ostream& out)
+{
+    const std::vector<std::string> models = backend.models();
+    std::string modelList;
+    for (size_t k = 0; k < models.size(); k++) {
+        modelList += (k == 0 ? "" : " | ") + models[k];
+        if (k == 0) modelList += " (default)";
+    }
     out << "Usage: " << prog << " [options]\n"
         << "\nGame source (at most one; default: game.gm):\n"
         << "  --gm <file>               Game in PGSolver format (*.gm)\n"
@@ -60,20 +62,10 @@ void printUsage(const char* prog, std::ostream& out) {
         << "  --preprocess <on|off>     Single parity, self-loops, one-player\n"
         << "                            cycles, attractors and ranks before\n"
         << "                            the search (default: on)\n"
-        << "  --engine <name>           Solver engine: sonar (default)\n"
-        << "                            | chuffed | cadical\n"
-        << "  --noc-prop <mode>         Cycle propagator: scc (default: SCCs\n"
-        << "                            won by the opponent, conflicts only)\n"
-        << "                            | scc-prop (scc + forces edges FALSE)\n"
-        << "                            | dfs (every path, deduces edges;\n"
-        << "                            exponential)\n"
-        << "                            | memo+scc | memo+scc-prop | memo+dfs\n"
-        << "                            (dfs skipping explored vertices,\n"
-        << "                            incomplete, before a complete one)\n"
-        << "  --brancher <name>         default (first unassigned variable)\n"
-        << "                            | reach (default: first undecided\n"
-        << "                            edge of a reached player vertex)\n"
-        << "  -h, --help                Show this help and exit\n";
+        << "  --model <name>            " << modelList << "\n"
+        << "  -h, --help                Show this help and exit\n"
+        << "\n" << backend.name() << " options:\n";
+    backend.usage(out);
 }
 
 bool parseNonNegative(const std::string& s, int32_t& out) {
@@ -83,10 +75,13 @@ bool parseNonNegative(const std::string& s, int32_t& out) {
     return ec == std::errc() && ptr == last && out >= 0;
 }
 
-ParseStatus parseArguments(int argc, char* argv[], Options& opts) {
+ParseStatus parseArguments(int argc, char* argv[], Options& opts,
+    Backend& backend)
+{
     static const std::pair<const char*, game_type> fileTypes[] = {
         {"--gm", GM}, {"--hoa", HOA}, {"--dzn", DZN},
     };
+    const std::vector<std::string> models = backend.models();
     bool sourceGiven = false;
 
     for (int i = 1; i < argc; i++) {
@@ -141,56 +136,32 @@ ParseStatus parseArguments(int argc, char* argv[], Options& opts) {
                           << "got '" << value << "'.\n";
                 return ParseStatus::ERROR;
             }
-        } else if (arg == "--engine") {
-            if      (value == "sonar")   opts.engine = EngineType::SONAR;
-            else if (value == "chuffed") opts.engine = EngineType::CHUFFED;
-            else if (value == "cadical") opts.engine = EngineType::CADICAL;
-            else {
-                std::cerr << "Error: --engine expects 'sonar', 'chuffed' or "
-                          << "'cadical', got '" << value << "'.\n";
+        } else if (arg == "--model") {
+            bool known = false;
+            for (const std::string& m : models) known = known || m == value;
+            if (!known) {
+                std::cerr << "Error: --model expects";
+                for (size_t k = 0; k < models.size(); k++) {
+                    std::cerr << (k == 0 ? " '" : " or '") << models[k]
+                              << "'";
+                }
+                std::cerr << ", got '" << value << "'.\n";
                 return ParseStatus::ERROR;
             }
-#ifndef HAS_CHUFFED
-            if (opts.engine == EngineType::CHUFFED) {
-                std::cerr << "Error: Built without Chuffed support.\n";
-                return ParseStatus::ERROR;
-            }
-#endif
-#ifndef HAS_CADICAL
-            if (opts.engine == EngineType::CADICAL) {
-                std::cerr << "Error: Built without CaDiCaL support.\n";
-                return ParseStatus::ERROR;
-            }
-#endif
-        } else if (arg == "--noc-prop") {
-            using SonarBool::NOCProp;
-            if      (value == "scc")      opts.nocProp = NOCProp::SCC;
-            else if (value == "scc-prop") opts.nocProp = NOCProp::SCC_PROP;
-            else if (value == "dfs")      opts.nocProp = NOCProp::DFS;
-            else if (value == "memo+scc") opts.nocProp = NOCProp::MEMO_SCC;
-            else if (value == "memo+scc-prop")
-                opts.nocProp = NOCProp::MEMO_SCC_PROP;
-            else if (value == "memo+dfs") opts.nocProp = NOCProp::MEMO_DFS;
-            else {
-                std::cerr << "Error: --noc-prop expects 'scc', 'scc-prop', "
-                          << "'dfs', 'memo+scc', 'memo+scc-prop' or "
-                          << "'memo+dfs', got '" << value << "'.\n";
-                return ParseStatus::ERROR;
-            }
-        } else if (arg == "--brancher") {
-            using SonarBool::NOCBranch;
-            if      (value == "default") opts.brancher = NOCBranch::DEFAULT;
-            else if (value == "reach")   opts.brancher = NOCBranch::REACH;
-            else {
-                std::cerr << "Error: --brancher expects 'default' or "
-                          << "'reach', got '" << value << "'.\n";
-                return ParseStatus::ERROR;
-            }
+            opts.model = value;
         } else {
-            std::cerr << "Error: Unrecognized option '" << arg << "'.\n";
-            return ParseStatus::ERROR;
+            // ----- Engine options
+            switch (backend.parseOption(arg, value)) {
+                case OptionStatus::OK:    break;
+                case OptionStatus::ERROR: return ParseStatus::ERROR;
+                case OptionStatus::UNKNOWN:
+                    std::cerr << "Error: Unrecognized option '" << arg
+                              << "'.\n";
+                    return ParseStatus::ERROR;
+            }
         }
     }
+    if (opts.model.empty()) opts.model = models[0];
 
     if (!std::ifstream(opts.filename)) {
         std::cerr << "Error: Cannot open game file '" << opts.filename
@@ -201,14 +172,8 @@ ParseStatus parseArguments(int argc, char* argv[], Options& opts) {
 }
 
 //=============================================================================
-// Solver
+// Report
 //=============================================================================
-
-using Clock = std::chrono::steady_clock;
-
-inline double seconds(Clock::time_point t0, Clock::time_point t1) {
-    return std::chrono::duration<double>(t1 - t0).count();
-}
 
 // One "Key : value" line per field, keys padded to a fixed width and times
 // in seconds, so a single regex parses the output:
@@ -229,73 +194,74 @@ void report(parity_type winner, const char* side, double read, double prep,
     key("Solving time") << solve << std::endl;
 }
 
-inline const char* searchName(parity_type playerSAT) {
+const char* searchName(parity_type playerSAT) {
     return playerSAT == EVEN ? "EVEN-search" : "ODD-search";
 }
 
-#ifdef HAS_CHUFFED
-//-----------------------------------------------------------------------------
-// Chuffed keeps its state in globals and exits the process on a top-level
-// failure, so each search runs in a child process (stdout discarded) that
-// sends its answer through a pipe.
+//=============================================================================
+// Searches: one child process each
+//=============================================================================
+// Engines may keep their state in globals (Chuffed) or exit the process, so
+// every search runs in a child process (stdout discarded) that sends its
+// answer through a pipe. Racing both players kills the slower child.
 
-struct ChuffedChild {
+struct Search {
     pid_t               pid = -1;
     int                 fd  = -1;       // Read end of the answer pipe
     parity_type         playerSAT;
     Clock::time_point   start;
 };
 
-struct ChuffedAnswer {
+struct Answer {
     int32_t sat;
     double  build;
     double  solve;
 };
 
-ChuffedChild startChuffed(Game& game, parity_type playerSAT,
+Search startSearch(Backend& backend, Game& game, parity_type playerSAT,
     const Vec<int8_t>* feasible, const Options& opts)
 {
-    ChuffedChild c;
-    c.playerSAT = playerSAT;
+    Search s;
+    s.playerSAT = playerSAT;
     int p[2];
     if (pipe(p) != 0) { std::perror("pipe"); std::exit(1); }
     std::cout.flush();                  // The child must not repeat output
     std::fflush(nullptr);
-    c.start = Clock::now();
+    s.start = Clock::now();
     pid_t parent = getpid();
-    c.pid = fork();
-    if (c.pid < 0) { std::perror("fork"); std::exit(1); }
-    if (c.pid == 0) {
-        // Dies with noc (killed by a timeout or the scheduler)
+    s.pid = fork();
+    if (s.pid < 0) { std::perror("fork"); std::exit(1); }
+    if (s.pid == 0) {
+        // Dies with the parent (killed by a timeout or the scheduler)
         prctl(PR_SET_PDEATHSIG, SIGKILL);
         if (getppid() != parent) _exit(1);
         close(p[0]);
         int devnull = open("/dev/null", O_WRONLY);
         if (devnull >= 0) { dup2(devnull, STDOUT_FILENO); close(devnull); }
-        ChuffedAnswer a;
-        a.sat = ChuffedSolver::solve(game, playerSAT, feasible,
-            static_cast<int>(opts.nocProp), static_cast<int>(opts.brancher),
+        Answer a;
+        a.sat = backend.solve(game, playerSAT, feasible, opts.model,
             a.build, a.solve);
         ssize_t n = write(p[1], &a, sizeof a);
         _exit(n == static_cast<ssize_t>(sizeof a) ? 0 : 1);
     }
     close(p[1]);
-    c.fd = p[0];
-    return c;
+    s.fd = p[0];
+    return s;
 }
 
 // Collects the child's answer; false if it failed. Exiting with status 0
-// and no answer is Chuffed's top-level failure: UNSAT.
-bool finishChuffed(ChuffedChild& c, bool& sat, double& build, double& solve)
+// and no answer is a top-level failure (Chuffed exits on one): UNSAT.
+bool finishSearch(const Backend& backend, Search& s, bool& sat,
+    double& build, double& solve)
 {
-    ChuffedAnswer a;
+    Answer a;
     ssize_t n;
-    do { n = read(c.fd, &a, sizeof a); } while (n < 0 && errno == EINTR);
-    close(c.fd);
-    c.fd = -1;
+    do { n = read(s.fd, &a, sizeof a); } while (n < 0 && errno == EINTR);
+    close(s.fd);
+    s.fd = -1;
     int status = 0;
-    waitpid(c.pid, &status, 0);
-    c.pid = -1;
+    waitpid(s.pid, &status, 0);
+    s.pid = -1;
     if (n == static_cast<ssize_t>(sizeof a)) {
         sat   = a.sat != 0;
         build = a.build;
@@ -304,32 +270,32 @@ bool finishChuffed(ChuffedChild& c, bool& sat, double& build, double& solve)
     }
     if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
         sat   = false;
-        build = seconds(c.start, Clock::now());
+        build = seconds(s.start, Clock::now());
         solve = 0.0;
         return true;
     }
-    std::cerr << "Error: Chuffed " << searchName(c.playerSAT)
-              << " failed.\n";
+    std::cerr << "Error: " << backend.name() << " "
+              << searchName(s.playerSAT) << " failed.\n";
     return false;
 }
 
-void killChuffed(ChuffedChild& c) {
-    if (c.pid < 0) return;
-    kill(c.pid, SIGKILL);
-    waitpid(c.pid, nullptr, 0);
-    close(c.fd);
-    c.pid = c.fd = -1;
+void killSearch(Search& s) {
+    if (s.pid < 0) return;
+    kill(s.pid, SIGKILL);
+    waitpid(s.pid, nullptr, 0);
+    close(s.fd);
+    s.pid = s.fd = -1;
 }
 
 // Races the EVEN and ODD searches; the first answer is reported
-int raceChuffed(Game& game, const Vec<int8_t>* feasible, const Options& opts,
-    double read, double prepShared)
+int race(Backend& backend, Game& game, const Vec<int8_t>* feasible,
+    const Options& opts, double read, double prepShared)
 {
-    ChuffedChild cs[2] = {
-        startChuffed(game, EVEN, feasible, opts),
-        startChuffed(game, ODD,  feasible, opts),
+    Search ss[2] = {
+        startSearch(backend, game, EVEN, feasible, opts),
+        startSearch(backend, game, ODD,  feasible, opts),
     };
-    pollfd fds[2] = { {cs[0].fd, POLLIN, 0}, {cs[1].fd, POLLIN, 0} };
+    pollfd fds[2] = { {ss[0].fd, POLLIN, 0}, {ss[1].fd, POLLIN, 0} };
     int left = 2;
     while (left > 0) {
         if (poll(fds, 2, -1) < 0) {
@@ -343,71 +309,39 @@ int raceChuffed(Game& game, const Vec<int8_t>* feasible, const Options& opts,
             left--;
             bool sat;
             double build, solve;
-            if (!finishChuffed(cs[k], sat, build, solve)) continue;
-            killChuffed(cs[1 - k]);
-            parity_type pl = cs[k].playerSAT;
+            if (!finishSearch(backend, ss[k], sat, build, solve)) continue;
+            killSearch(ss[1 - k]);
+            parity_type pl = ss[k].playerSAT;
             report(sat ? pl : opponent(pl), searchName(pl), read,
                 prepShared + build, solve);
             return 0;
         }
     }
-    killChuffed(cs[0]);
-    killChuffed(cs[1]);
+    killSearch(ss[0]);
+    killSearch(ss[1]);
     return 1;
 }
-#endif
 
-// Returns true when playerSAT has a winning strategy from the initial
-// vertex; build and solve receive the model and search times. Models are
-// intentionally leaked (the process quick_exits).
-bool solveFor(Game& game, parity_type playerSAT, const Vec<int8_t>* feasible,
-    const Options& opts, double& build, double& solve)
-{
-#ifdef HAS_CHUFFED
-    if (opts.engine == EngineType::CHUFFED) {
-        ChuffedChild c = startChuffed(game, playerSAT, feasible, opts);
-        bool sat;
-        if (!finishChuffed(c, sat, build, solve)) std::exit(1);
-        return sat;
-    }
-#endif
-#ifdef HAS_CADICAL
-    // nocProp and brancher: the same order in SonarBool and CadicalBool
-    if (opts.engine == EngineType::CADICAL) {
-        auto t0 = Clock::now();
-        CadicalBool::NOCModel* model = new CadicalBool::NOCModel(
-            game, playerSAT, feasible,
-            static_cast<CadicalBool::NOCProp>(opts.nocProp),
-            static_cast<CadicalBool::NOCBranch>(opts.brancher));
-        auto t1 = Clock::now();
-        bool sat = model->solve();
-        auto t2 = Clock::now();
-        build = seconds(t0, t1);
-        solve = seconds(t1, t2);
-        return sat;
-    }
-#endif
-    auto t0 = Clock::now();
-    SonarBool::NOCModel* model = new SonarBool::NOCModel(
-        game, playerSAT, feasible, opts.nocProp, opts.brancher);
-    auto t1 = Clock::now();
-    Engine engine(model);
-    bool sat = engine.solve();
-    auto t2 = Clock::now();
-    build = seconds(t0, t1);
-    solve = seconds(t1, t2);
-    return sat;
-}
+} // namespace
 
-int main(int argc, char* argv[]) {
+//=============================================================================
+// runNoc
+//=============================================================================
+
+int runNoc(int argc, char* argv[], Backend& backend) {
     Options opts;
-    switch (parseArguments(argc, argv, opts)) {
-        case ParseStatus::HELP:  printUsage(argv[0], std::cout); return 0;
-        case ParseStatus::ERROR: printUsage(argv[0], std::cerr); return 1;
-        case ParseStatus::OK:    break;
+    switch (parseArguments(argc, argv, opts, backend)) {
+        case ParseStatus::HELP:
+            printUsage(argv[0], backend, std::cout);
+            return 0;
+        case ParseStatus::ERROR:
+            printUsage(argv[0], backend, std::cerr);
+            return 1;
+        case ParseStatus::OK:
+            break;
     }
 
-    // ----- Reading the game file
+    // ----- Reading the game file (intentionally leaked)
     auto t0 = Clock::now();
     Game* game = nullptr;
     try {
@@ -427,7 +361,7 @@ int main(int argc, char* argv[]) {
     // ----- Preprocessing (shared by both players)
     Preprocessing pre;
     const Vec<int8_t>* feasible = nullptr;
-    double prepShared = 0.0;    // Each player adds its model build
+    double prepShared = 0.0;    // Each search adds its model build
     if (opts.preprocess) {
         auto t1 = Clock::now();
         preprocess(*game, pre);
@@ -436,43 +370,24 @@ int main(int argc, char* argv[]) {
         if (pre.feasible[game->init] != -1) {
             report(parity_type(pre.feasible[game->init]), "preprocessing",
                 read, prepShared, 0.0);
-            std::quick_exit(0);
+            return 0;
         }
     }
 
     // ----- Single player: winner follows from SAT/UNSAT
     if (opts.player != PlayerMode::BOTH) {
         parity_type target = (opts.player == PlayerMode::EVEN) ? EVEN : ODD;
+        Search s = startSearch(backend, *game, target, feasible, opts);
+        bool sat;
         double build, solve;
-        bool sat = solveFor(*game, target, feasible, opts, build, solve);
+        if (!finishSearch(backend, s, sat, build, solve)) return 1;
         report(sat ? target : opponent(target), searchName(target),
             read, prepShared + build, solve);
-        std::quick_exit(0);
+        return 0;
     }
 
     // ----- Both players: race EVEN and ODD, first answer wins
-#ifdef HAS_CHUFFED
-    if (opts.engine == EngineType::CHUFFED) {
-        std::quick_exit(raceChuffed(*game, feasible, opts, read, prepShared));
-    }
-#endif
-    std::atomic<bool> cancel_flag{false};
-
-    auto race = [&](parity_type playerSAT) {
-        double build, solve;
-        bool sat = solveFor(*game, playerSAT, feasible, opts, build,
-            solve);
-        if (!cancel_flag.exchange(true)) {
-            report(sat ? playerSAT : opponent(playerSAT),
-                searchName(playerSAT), read, prepShared + build, solve);
-            std::quick_exit(0);
-        }
-    };
-    std::thread t_even(race, EVEN);
-    std::thread t_odd(race, ODD);
-
-    t_even.join();
-    t_odd.join();
-
-    std::quick_exit(0);
+    return race(backend, *game, feasible, opts, read, prepShared);
 }
+
+} // namespace noc
