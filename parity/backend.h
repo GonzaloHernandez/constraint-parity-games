@@ -40,6 +40,11 @@ public:
         return OptionStatus::UNKNOWN;
     }
 
+    // Non-null when one search solves the game for both players (Zielonka):
+    // --player both then runs that single search instead of the race, and
+    // reports this as its Side
+    virtual const char* wholeGameSide() const { return nullptr; }
+
     // Returns true when playerSAT has a winning strategy from the initial
     // vertex; buildTime and solveTime receive the model and search times.
     // Each search runs in a child process of its own, so the backend may

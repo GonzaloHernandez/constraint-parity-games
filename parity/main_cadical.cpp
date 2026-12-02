@@ -2,7 +2,7 @@
 #include <vector>
 //-----------------------------------------------------------------------------
 #include "parity/driver.h"
-#include "parity/models/noc_bool_options.h"
+#include "parity/models/noc_options.h"
 #include "parity/models/noc_cadical_bool.cpp"
 
 //=============================================================================
@@ -13,7 +13,7 @@ namespace {
 
 class CadicalBackend : public noc::Backend {
 private:
-    NOCBoolOptions::Options boolOpts;
+    NOCOptions::Options nocOpts;
 
 public:
     const char* name() const override { return "CaDiCaL"; }
@@ -21,13 +21,13 @@ public:
     std::vector<std::string> models() const override { return {"bool"}; }
 
     void usage(std::ostream& out) const override {
-        NOCBoolOptions::usage(out, "CaDiCaL's own decisions");
+        NOCOptions::usage(out, "CaDiCaL's own decisions");
     }
 
     noc::OptionStatus parseOption(const std::string& arg,
         const std::string& value) override
     {
-        return NOCBoolOptions::parse(arg, value, boolOpts);
+        return NOCOptions::parse(arg, value, nocOpts);
     }
 
     // The model is intentionally leaked (the child exits after the search)
@@ -38,8 +38,8 @@ public:
         auto t0 = noc::Clock::now();
         CadicalBool::NOCModel* m = new CadicalBool::NOCModel(
             g, playerSAT, feasible,
-            static_cast<CadicalBool::NOCProp>(boolOpts.prop),
-            static_cast<CadicalBool::NOCBranch>(boolOpts.branch));
+            static_cast<CadicalBool::NOCProp>(nocOpts.prop),
+            static_cast<CadicalBool::NOCBranch>(nocOpts.branch));
         auto t1 = noc::Clock::now();
         bool sat = m->solve();
         auto t2 = noc::Clock::now();

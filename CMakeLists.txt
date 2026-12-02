@@ -138,11 +138,65 @@ if(ENABLE_CADICAL)
 endif()
 
 # ---------------------------------------------------------------------------
-# Executable: zra (Zielonka reference solver, main() in utils/zielonka.cpp)
+# OR-Tools engine (CP solver): noc-ortools (optional)
 # ---------------------------------------------------------------------------
-add_executable(zra utils/zielonka.cpp)
-target_compile_definitions(zra PRIVATE ZIELONKA_MAIN)
-target_link_libraries(zra PRIVATE cpg_core)
+option(ENABLE_ORTOOLS "Build noc-ortools" ON)
+
+# ~/.local/ortools first: OR-Tools built from source with its own protobuf
+# and abseil (BUILD_DEPS=ON), immune to system updates of those libraries
+if(ENABLE_ORTOOLS)
+    # On the prefix path, so its dependencies (absl, protobuf) come from there
+    list(PREPEND CMAKE_PREFIX_PATH "$ENV{HOME}/.local/ortools")
+    find_package(ortools CONFIG QUIET)
+
+    if(TARGET ortools::ortools)
+        message(STATUS "OR-Tools      : ${ortools_VERSION}")
+        add_executable(noc-ortools parity/main_ortools.cpp)
+        target_link_libraries(noc-ortools PRIVATE noc_driver ortools::ortools)
+        list(APPEND NOC_TARGETS noc-ortools)
+    else()
+        message(WARNING "OR-Tools not found: building without noc-ortools")
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
+# Gecode engine: noc-gecode (optional)
+# ---------------------------------------------------------------------------
+option(ENABLE_GECODE "Build noc-gecode" ON)
+
+if(ENABLE_GECODE)
+    list(APPEND CMAKE_PREFIX_PATH "$ENV{HOME}/.local")
+    find_path(GECODE_INCLUDE_DIR gecode/kernel.hh)
+    set(GECODE_LIBS)
+    foreach(lib minimodel int float set search kernel support)
+        find_library(GECODE_${lib}_LIB gecode${lib})
+        if(GECODE_${lib}_LIB)
+            list(APPEND GECODE_LIBS ${GECODE_${lib}_LIB})
+        endif()
+    endforeach()
+
+    list(LENGTH GECODE_LIBS GECODE_NLIBS)
+    if(GECODE_INCLUDE_DIR AND GECODE_NLIBS EQUAL 7)
+        message(STATUS "Gecode        : ${GECODE_kernel_LIB}")
+        add_executable(noc-gecode parity/main_gecode.cpp)
+        target_include_directories(noc-gecode SYSTEM PRIVATE
+            ${GECODE_INCLUDE_DIR})
+        # minimodel needs float and set (Gecode built with them)
+        list(JOIN GECODE_LIBS "," GECODE_LIB_LIST)
+        target_link_libraries(noc-gecode PRIVATE noc_driver
+            "$<LINK_GROUP:RESCAN,${GECODE_LIB_LIST}>")
+        list(APPEND NOC_TARGETS noc-gecode)
+    else()
+        message(WARNING "Gecode not found: building without noc-gecode")
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
+# Zielonka reference solver: zra (utils/main_zielonka.cpp: the driver with
+# Zielonka from cpg_core; keeps its historical name, it is not a NOC model)
+# ---------------------------------------------------------------------------
+add_executable(zra utils/main_zielonka.cpp)
+target_link_libraries(zra PRIVATE noc_driver)
 
 # ---------------------------------------------------------------------------
 # Output directory: keep binaries in build/

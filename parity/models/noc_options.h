@@ -6,12 +6,12 @@
 #include "parity/backend.h"
 
 //=============================================================================
-// Options of the bool models: --noc-prop and --brancher
+// Options of the NOC models: --noc-prop and --brancher
 //=============================================================================
-// Shared by SonarBool, ChuffedBool and CadicalBool, whose NOCProp and
-// NOCBranch enums list the values in this order (backends static_cast).
+// Shared by SonarBool, ChuffedBool, CadicalBool and ORToolsInt, whose NOCProp
+// and NOCBranch enums list the values in this order (backends static_cast).
 
-namespace NOCBoolOptions {
+namespace NOCOptions {
 
 enum Prop   { SCC, SCC_PROP, DFS, MEMO_SCC, MEMO_SCC_PROP, MEMO_DFS };
 enum Branch { DEFAULT, REACH };
@@ -25,7 +25,7 @@ struct Options {
 inline void usage(std::ostream& out, const char* defaultBranch) {
     out << "  --noc-prop <mode>         Cycle propagator: scc (default: SCCs\n"
         << "                            won by the opponent, conflicts only)\n"
-        << "                            | scc-prop (scc + forces edges FALSE)\n"
+        << "                            | scc-prop (scc + forbids edges)\n"
         << "                            | dfs (every path, deduces edges;\n"
         << "                            exponential)\n"
         << "                            | memo+scc | memo+scc-prop | memo+dfs\n"
@@ -68,4 +68,4 @@ inline noc::OptionStatus parse(const std::string& arg,
     return OptionStatus::UNKNOWN;
 }
 
-} // namespace NOCBoolOptions
+} // namespace NOCOptions

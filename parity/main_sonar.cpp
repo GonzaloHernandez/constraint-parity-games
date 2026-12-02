@@ -2,7 +2,7 @@
 #include <vector>
 //-----------------------------------------------------------------------------
 #include "parity/driver.h"
-#include "parity/models/noc_bool_options.h"
+#include "parity/models/noc_options.h"
 #include "parity/models/noc_sonar_bool.cpp"
 
 //=============================================================================
@@ -13,7 +13,7 @@ namespace {
 
 class SonarBackend : public noc::Backend {
 private:
-    NOCBoolOptions::Options boolOpts;
+    NOCOptions::Options nocOpts;
 
 public:
     const char* name() const override { return "Sonar"; }
@@ -21,13 +21,13 @@ public:
     std::vector<std::string> models() const override { return {"bool"}; }
 
     void usage(std::ostream& out) const override {
-        NOCBoolOptions::usage(out, "first unassigned variable, TRUE");
+        NOCOptions::usage(out, "first unassigned variable, TRUE");
     }
 
     noc::OptionStatus parseOption(const std::string& arg,
         const std::string& value) override
     {
-        return NOCBoolOptions::parse(arg, value, boolOpts);
+        return NOCOptions::parse(arg, value, nocOpts);
     }
 
     // The model is intentionally leaked (the child exits after the search)
@@ -38,8 +38,8 @@ public:
         auto t0 = noc::Clock::now();
         SonarBool::NOCModel* m = new SonarBool::NOCModel(
             g, playerSAT, feasible,
-            static_cast<SonarBool::NOCProp>(boolOpts.prop),
-            static_cast<SonarBool::NOCBranch>(boolOpts.branch));
+            static_cast<SonarBool::NOCProp>(nocOpts.prop),
+            static_cast<SonarBool::NOCBranch>(nocOpts.branch));
         auto t1 = noc::Clock::now();
         Engine engine(m);
         bool sat = engine.solve();

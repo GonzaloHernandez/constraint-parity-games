@@ -57,8 +57,11 @@ void printUsage(const char* prog, const Backend& backend, std::ostream& out)
         << "\nSettings:\n"
         << "  --init <v>                Initial vertex (default: 0)\n"
         << "  --player <even|odd|both>  Player whose winning strategy is\n"
-        << "                            searched; 'both' races EVEN and ODD\n"
-        << "                            in parallel (default)\n"
+        << (backend.wholeGameSide() != nullptr
+            ? "                            searched; 'both' solves the game\n"
+              "                            once for both (default)\n"
+            : "                            searched; 'both' races EVEN and ODD\n"
+              "                            in parallel (default)\n")
         << "  --preprocess <on|off>     Single parity, self-loops, one-player\n"
         << "                            cycles, attractors and ranks before\n"
         << "                            the search (default: on)\n"
@@ -383,6 +386,16 @@ int runNoc(int argc, char* argv[], Backend& backend) {
         if (!finishSearch(backend, s, sat, build, solve)) return 1;
         report(sat ? target : opponent(target), searchName(target),
             read, prepShared + build, solve);
+        return 0;
+    }
+
+    // ----- Both players, whole-game backend: one search answers for both
+    if (const char* side = backend.wholeGameSide()) {
+        Search s = startSearch(backend, *game, EVEN, feasible, opts);
+        bool sat;
+        double build, solve;
+        if (!finishSearch(backend, s, sat, build, solve)) return 1;
+        report(sat ? EVEN : ODD, side, read, prepShared + build, solve);
         return 0;
     }
 

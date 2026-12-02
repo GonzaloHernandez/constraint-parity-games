@@ -2,8 +2,9 @@
 #include <vector>
 //-----------------------------------------------------------------------------
 #include "parity/driver.h"
-#include "parity/models/noc_bool_options.h"
+#include "parity/models/noc_options.h"
 #include "parity/models/noc_chuffed_bool.cpp"
+#include "parity/models/noc_chuffed_int.cpp"
 
 //=============================================================================
 // noc-chuffed: the driver with the Chuffed engine
@@ -16,21 +17,23 @@ namespace {
 
 class ChuffedBackend : public noc::Backend {
 private:
-    NOCBoolOptions::Options boolOpts;
+    NOCOptions::Options nocOpts;
 
 public:
     const char* name() const override { return "Chuffed"; }
 
-    std::vector<std::string> models() const override { return {"bool"}; }
+    std::vector<std::string> models() const override {
+        return {"bool", "int"};
+    }
 
     void usage(std::ostream& out) const override {
-        NOCBoolOptions::usage(out, "input order, TRUE first");
+        NOCOptions::usage(out, "input order, TRUE / smallest value first");
     }
 
     noc::OptionStatus parseOption(const std::string& arg,
         const std::string& value) override
     {
-        return NOCBoolOptions::parse(arg, value, boolOpts);
+        return NOCOptions::parse(arg, value, nocOpts);
     }
 
     // The model is intentionally leaked (the child exits after the search)
@@ -43,10 +46,16 @@ public:
         so.verbosity     = 0;
 
         auto t0 = noc::Clock::now();
-        ChuffedBool::NOCModel* m = new ChuffedBool::NOCModel(
-            g, playerSAT, feasible,
-            static_cast<ChuffedBool::NOCProp>(boolOpts.prop),
-            static_cast<ChuffedBool::NOCBranch>(boolOpts.branch));
+        Problem* m = nullptr;
+        if (model == "int") {
+            m = new ChuffedInt::NOCModel(g, playerSAT, feasible,
+                static_cast<ChuffedInt::NOCProp>(nocOpts.prop),
+                static_cast<ChuffedInt::NOCBranch>(nocOpts.branch));
+        } else {
+            m = new ChuffedBool::NOCModel(g, playerSAT, feasible,
+                static_cast<ChuffedBool::NOCProp>(nocOpts.prop),
+                static_cast<ChuffedBool::NOCBranch>(nocOpts.branch));
+        }
         auto t1 = noc::Clock::now();
         engine.solve(m);
         auto t2 = noc::Clock::now();
