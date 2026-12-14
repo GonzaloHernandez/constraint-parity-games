@@ -110,6 +110,15 @@ if(ENABLE_CHUFFED)
         target_link_libraries(noc-chuffed PRIVATE noc_driver
             "$<LINK_GROUP:RESCAN,${CHUFFED_LIB},${CHUFFED_FZN_LIB}>")
         list(APPEND NOC_TARGETS noc-chuffed)
+
+        # MiniZinc interface: fzn-noc-chuffed, the solver of
+        # minizinc/noc.msc (minizinc --solver minizinc/noc.msc ...)
+        add_executable(fzn-noc-chuffed minizinc/fzn-noc-chuffed.cpp)
+        target_include_directories(fzn-noc-chuffed SYSTEM PRIVATE
+            ${CHUFFED_INCLUDE_DIR})
+        target_link_libraries(fzn-noc-chuffed PRIVATE cpg_core
+            "$<LINK_GROUP:RESCAN,${CHUFFED_LIB},${CHUFFED_FZN_LIB}>")
+        list(APPEND NOC_TARGETS fzn-noc-chuffed)
     else()
         message(WARNING "Chuffed not found: building without noc-chuffed")
     endif()

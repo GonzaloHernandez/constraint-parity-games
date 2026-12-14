@@ -1,0 +1,16 @@
+{
+  "id": "org.monash.noc",
+  "name": "NOC",
+  "description": "Chuffed with the No-Opponent-Cycle constraint for parity games",
+  "version": "1.0",
+  "mznlib": "mznlib",
+  "executable": "../build/fzn-noc-chuffed",
+  "tags": ["noc", "cp", "lcg", "int"],
+  "stdFlags": ["-a", "-f", "-n", "-r", "-s", "-t", "-v"],
+  "supportsMzn": false,
+  "supportsFzn": true,
+  "needsSolns2Out": true,
+  "needsMznExecutable": false,
+  "needsStdlibDir": false,
+  "isGUIApplication": false
+}

@@ -107,6 +107,59 @@ Example: ODD's perspective only, with the memoising propagator on Gecode:
 build/noc-gecode --gm game.gm --init 5 --player odd --noc-prop memo+scc
 ```
 
+## MiniZinc interface
+
+In MiniZinc, the game is the global constraint `parity_game`, which Chuffed
+implements natively with the `scc` propagator and the `reach` brancher. Further
+requirements are stated as ordinary MiniZinc constraints. The example
+`minizinc/energy.mzn` extracts a winning play (a prefix followed by a cycle) and
+requires its cycle to have a non-negative total weight (Section *Games with
+Additional Constraints* of the paper).
+
+The solver is `fzn-noc-chuffed`, built together with `noc-chuffed`. The solver
+configuration `minizinc/noc.msc` points to it in `build/`, so it is passed directly
+to `--solver`:
+
+```sh
+minizinc --solver minizinc/noc.msc minizinc/energy.mzn minizinc/data/jurd-2-1.dzn
+```
+
+```
+Prefix : [1]
+Cycle  : [3, 4]
+Energy : 1 per cycle
+----------
+```
+
+The vertices are numbered from 1. The play starts at `init` and then repeats the
+cycle forever. Use `-a` for all the winning plays, and `-D player=1` to search from
+ODD's perspective. `=====UNSATISFIABLE=====` means that the player has no winning
+play whose cycle has a non-negative weight.
+
+The constraint is
+
+```minizinc
+include "parity_game.mzn";
+constraint parity_game(owners, priors, sources, targets, V, E, init, player);
+```
+
+where `V[v]` holds if vertex `v` is reached and `E[e]` if edge `e` is selected. It is
+satisfiable if and only if `player` (0 = EVEN, 1 = ODD) wins from `init`. The selected
+edges of `player` are then a winning strategy.
+
+A data file holds `nvertices`, `nedges`, `owners`, `priors`, `sources`, `targets`,
+`init` and, for `energy.mzn`, one weight per edge in `weights`. `minizinc/gm2dzn.py`
+writes all but the weights from a PGSolver game, where `--init` is the PGSolver id of
+the initial vertex:
+
+```sh
+minizinc/gm2dzn.py game.gm --init 0 -o game.dzn
+echo "weights = [...];" >> game.dzn
+```
+
+`energy.mzn` looks up edges in vertex-by-vertex matrices, so it is meant for small
+games.
+
 ## Benchmarks
 
 The 310 games of the paper (families EquivalenceCh, ModelCh, PGSolver and RandomG,
@@ -125,6 +178,7 @@ from the benchmark set of J. J. A. Keiren (*Benchmarks for Parity Games*, FSEN 2
 arena/     Game representation, game generators and parsers (PGSolver, HOA, dzn)
 parity/    Driver, preprocessing and one main_<engine>.cpp per executable
   models/  The NOC constraint models for each engine
+minizinc/  MiniZinc interface: fzn-noc-chuffed, noc.msc, parity_game and examples
 sonar/     SoNar-CP, the MiniSat-based CP solver used by noc-sonar
 utils/     Tarjan's SCC algorithm and Zielonka's algorithm (zra)
 ```
