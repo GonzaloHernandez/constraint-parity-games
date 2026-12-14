@@ -3,3 +3,4 @@ build
 *.md
 __pycache__/
 *.pyc
+!README.md
